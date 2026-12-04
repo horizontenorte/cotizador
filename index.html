@@ -97,9 +97,7 @@
       34: { sup: 4.54, precioUF: 150 }
     };
 
-    // DATOS ESTACIONAMIENTOS:
-    // - Asignados a deptos (1ra unidad): todos a 350 UF
-    // - Disponibles (2da unidad): Techados = 400 UF | Semitechados = 375 UF | Descubiertos = 350 UF
+    // DATOS ESTACIONAMIENTOS
     const DATOS_ESTACIONAMIENTOS_EXCEL = {
       1:  { sector: 'Oriente',  cubierta: 'Descubierto',  precioDif: 350, deptoAsoc: 34 },
       2:  { sector: 'Oriente',  cubierta: 'Descubierto',  precioDif: 350, deptoAsoc: 33 },
@@ -153,12 +151,10 @@
       50: { sector: 'Poniente', cubierta: 'Descubierto',  precioDif: 350, deptoAsoc: 16 }
     };
 
-    // Estacionamientos de libre disposición (16 unidades según Hoja 2)
     const ESTACIONAMIENTOS_LIBRES = Object.keys(DATOS_ESTACIONAMIENTOS_EXCEL)
       .map(Number)
       .filter(num => DATOS_ESTACIONAMIENTOS_EXCEL[num].deptoAsoc === null);
 
-    // Mapa inverso: Departamento -> Número de Estacionamiento asignado
     const ESTACIONAMIENTO_POR_DEPTO = {};
     Object.keys(DATOS_ESTACIONAMIENTOS_EXCEL).forEach(num => {
       const d = DATOS_ESTACIONAMIENTOS_EXCEL[num].deptoAsoc;
@@ -207,7 +203,7 @@
       try {
         const hoy = new Date().toLocaleDateString('es-CL');
         const guardado = JSON.parse(localStorage.getItem('uf_hn_cache') || 'null');
-        if (guardado && guardado.valor > 35000) {
+        if (guardado && guardado.valor > 38000) {
           return {
             valor: guardado.valor,
             esDeHoy: guardado.fecha === hoy
@@ -404,7 +400,7 @@
       const [guardandoEnSheets, setGuardandoEnSheets] = React.useState(false);
       const [dataUrlImagen, setDataUrlImagen] = React.useState(null);
 
-      // Valor UF Automatizado con carga instantánea desde caché diario
+      // Valor UF Automatizado (Google Sheets M1 + respaldo findic.cl)
       const [valorUF, setValorUF] = React.useState(ufInicial.valor);
       const [ufSincronizada, setUfSincronizada] = React.useState(ufInicial.esDeHoy);
       const [cargandoUF, setCargandoUF] = React.useState(false);
@@ -435,47 +431,98 @@
         observaciones: ''
       });
 
-      // Consulta automática de UF del día en Chile con caché local y timeout
-      const obtenerUFDelDia = React.useCallback((forzarConsulta = false) => {
-        const hoy = new Date().toLocaleDateString('es-CL');
+      const aplicarUFValidada = React.useCallback((val) => {
+        const num = Number(val);
+        if (num > 38000) {
+          const redondeado = Math.round(num * 100) / 100;
+          setValorUF(redondeado);
+          setUfSincronizada(true);
+          try {
+            localStorage.setItem('uf_hn_cache', JSON.stringify({
+              fecha: new Date().toLocaleDateString('es-CL'),
+              valor: redondeado
+            }));
+          } catch (e) {}
+          return true;
+        }
+        return false;
+      }, []);
+
+      // Sincroniza inventario y UF desde Google Sheets (celda M1)
+      const sincronizarConSheets = React.useCallback(async () => {
+        if (!APPS_SCRIPT_URL) return false;
+        try {
+          const res = await fetch(APPS_SCRIPT_URL, { cache: 'no-store' });
+          const respuesta = await res.json();
+          const lista = Array.isArray(respuesta) ? respuesta : respuesta.inventario;
+          const ufSheets = !Array.isArray(respuesta) ? Number(respuesta.ufHoy) : 0;
+
+          if (ufSheets > 38000) {
+            aplicarUFValidada(ufSheets);
+          }
+
+          if (Array.isArray(lista) && lista.length > 0) {
+            setInventario(prev => prev.map(u => {
+              const itemNube = lista.find(d => d.id === u.id);
+              if (itemNube) {
+                return {
+                  ...u,
+                  estado: itemNube.estado || u.estado,
+                  precioUF: itemNube.precioUF ? Number(itemNube.precioUF) : u.precioUF,
+                  lead: itemNube.lead && itemNube.lead.nombre ? itemNube.lead : u.lead
+                };
+              }
+              return u;
+            }));
+          }
+          return ufSheets > 38000;
+        } catch (e) {
+          return false;
+        }
+      }, [aplicarUFValidada]);
+
+      // Consulta UF del día (Sheets M1 -> findic.cl -> mindicador.cl)
+      const obtenerUFDelDia = React.useCallback(async (forzarConsulta = false) => {
+        setCargandoUF(true);
+        const obtuvoDesdeSheets = await sincronizarConSheets();
+        if (obtuvoDesdeSheets) {
+          setCargandoUF(false);
+          return;
+        }
 
         if (!forzarConsulta) {
           try {
+            const hoy = new Date().toLocaleDateString('es-CL');
             const cache = JSON.parse(localStorage.getItem('uf_hn_cache') || 'null');
-            if (cache && cache.fecha === hoy && cache.valor > 35000) {
+            if (cache && cache.fecha === hoy && cache.valor > 38000) {
               setValorUF(cache.valor);
               setUfSincronizada(true);
+              setCargandoUF(false);
               return;
             }
           } catch (e) {}
         }
 
-        setCargandoUF(true);
-        const controlador = new AbortController();
-        const timeoutId = setTimeout(() => controlador.abort(), 3500);
+        try {
+          const res1 = await fetch('https://findic.cl/api/uf', { cache: 'no-store' });
+          const data1 = await res1.json();
+          if (data1?.serie?.[0]?.valor && aplicarUFValidada(data1.serie[0].valor)) {
+            setCargandoUF(false);
+            return;
+          }
+        } catch (e) {}
 
-        fetch('https://mindicador.cl/api/uf', {
-          cache: 'no-store',
-          signal: controlador.signal
-        })
-          .then(res => res.json())
-          .then(data => {
-            clearTimeout(timeoutId);
-            if (data && Array.isArray(data.serie) && data.serie.length > 0) {
-              const valorActual = Math.round(data.serie[0].valor * 100) / 100;
-              setValorUF(valorActual);
-              setUfSincronizada(true);
-              try {
-                localStorage.setItem('uf_hn_cache', JSON.stringify({ fecha: hoy, valor: valorActual }));
-              } catch (e) {}
-            }
+        try {
+          const res2 = await fetch('https://mindicador.cl/api/uf', { cache: 'no-store' });
+          const data2 = await res2.json();
+          if (data2?.serie?.[0]?.valor && aplicarUFValidada(data2.serie[0].valor)) {
             setCargandoUF(false);
-          })
-          .catch(() => {
-            clearTimeout(timeoutId);
-            setCargandoUF(false);
-          });
-      }, []);
+            return;
+          }
+        } catch (e) {}
+
+        setCargandoUF(false);
+      }, [sincronizarConSheets, aplicarUFValidada]);
 
       React.useEffect(() => {
         obtenerUFDelDia(false);
@@ -503,7 +550,6 @@
 
         const base = unidadSeleccionada.precioUF || 0;
 
-        // Estacionamiento 1 (Todos a 350 UF)
         let est = 0;
         let est1Info = null;
         if (unidadSeleccionada.estacionamientoAsignadoId) {
@@ -512,7 +558,6 @@
           est = est1Info ? est1Info.precioDif : 350;
         }
 
-        // Estacionamiento 2 opcional (Techados: 400 UF, Semitechados: 375 UF, Descubiertos: 350 UF)
         let est2 = 0;
         let est2Info = null;
         if (unidadSeleccionada.segundoEstacionamientoId) {
@@ -521,7 +566,6 @@
           est2 = est2Info ? est2Info.precioDif : 350;
         }
 
-        // Bodega elegida (escala progresiva 90 - 150 UF)
         let bod = 0;
         let bodInfo = null;
         if (unidadSeleccionada.bodegaAsignadaId) {
@@ -533,13 +577,11 @@
         const total = base + est + est2 + bod;
         const totalCLP = Math.round(total * valorUF);
 
-        // Plan de Pie
         const montoPieUF = total * (pctPie / 100);
         const saldoPieUF = Math.max(0, montoPieUF - montoReservaUF);
         const cuotaMensualPieUF = cuotasPie > 0 ? saldoPieUF / cuotasPie : 0;
         const cuotaMensualPieCLP = Math.round(cuotaMensualPieUF * valorUF);
 
-        // Crédito Hipotecario
         const montoCreditoUF = total * (1 - (pctPie / 100));
         const numMeses = plazoCreditoAnios * 12;
         const tasaMensual = Math.pow(1 + (tasaHipotecarioAnual / 100), 1 / 12) - 1;
@@ -576,29 +618,6 @@
           setDataUrlImagen(null);
         }
       }, [unidadSeleccionadaId]);
-
-      React.useEffect(() => {
-        if (!APPS_SCRIPT_URL) return;
-        fetch(APPS_SCRIPT_URL)
-          .then(res => res.json())
-          .then(dataNube => {
-            if (Array.isArray(dataNube) && dataNube.length > 0) {
-              setInventario(prev => prev.map(u => {
-                const itemNube = dataNube.find(d => d.id === u.id);
-                if (itemNube) {
-                  return {
-                    ...u,
-                    estado: itemNube.estado || u.estado,
-                    precioUF: itemNube.precioUF ? Number(itemNube.precioUF) : u.precioUF,
-                    lead: itemNube.lead && itemNube.lead.nombre ? itemNube.lead : u.lead
-                  };
-                }
-                return u;
-              }));
-            }
-          })
-          .catch(() => {});
-      }, []);
 
       const exportarACSV = () => {
         const ordenTipos = (tipo) => {
@@ -875,11 +894,12 @@
       return el('div', { className: 'flex h-screen bg-slate-950 text-slate-100 font-sans overflow-hidden' },
         el('div', { className: 'flex-1 flex flex-col border-r border-slate-800 min-w-0' },
           
-          // Encabezado con UF Automatizada
+          // Encabezado con UF Automatizada y Fecha de Entrega
           el('header', { className: 'px-5 py-2.5 bg-slate-900 border-b border-slate-800 flex justify-between items-center gap-4' },
             el('div', null,
               el('div', { className: 'flex items-center gap-2.5' },
                 el('h1', { className: 'text-lg font-bold tracking-tight text-white' }, 'Master Plan Inmobiliario — Huechuraba'),
+                el('span', { className: 'text-[11px] bg-indigo-950 text-indigo-300 border border-indigo-800 px-2 py-0.5 rounded font-semibold' }, 'Entrega: Primer semestre de 2028'),
                 guardandoEnSheets && el('span', { className: 'text-[11px] bg-emerald-950 text-emerald-400 border border-emerald-800 px-2 py-0.5 rounded font-mono' }, '● Guardando y Notificando...')
               ),
               el('p', { className: 'text-xs text-indigo-300 font-medium' }, '34 duplex, 34 bodegas y 50 estacionamientos vendibles')
@@ -911,7 +931,7 @@
                 el('button', {
                   type: 'button',
                   onClick: () => obtenerUFDelDia(true),
-                  title: 'Forzar actualización UF del día',
+                  title: 'Actualizar UF del día',
                   className: 'text-slate-400 hover:text-white ml-1 text-xs'
                 }, cargandoUF ? '...' : '↻')
               ),
@@ -1115,6 +1135,11 @@
               ),
 
               unidadSeleccionada.tipo.includes('Duplex') && el('div', { className: 'mt-3 bg-slate-950 p-3 rounded-lg border border-indigo-900/60 text-xs space-y-2' },
+                el('div', { className: 'flex justify-between items-center border-b border-slate-900 pb-1.5' },
+                  el('span', { className: 'font-bold text-indigo-300 uppercase tracking-wider text-[11px]' }, 'Resumen de Oferta'),
+                  el('span', { className: 'text-[10px] text-slate-400' }, 'Entrega: Primer semestre de 2028')
+                ),
+
                 el('div', { className: 'flex justify-between text-slate-300' },
                   el('span', null, 'Departamento:'),
                   el('strong', null, `${unidadSeleccionada.precioUF.toLocaleString('es-CL')} UF`)
@@ -1451,7 +1476,7 @@
             el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '2px solid #4f46e5', paddingBottom: '6px' } },
               el('div', null,
                 el('h1', { style: { fontSize: '17px', fontWeight: 'bold', margin: 0, color: '#111827' } }, 'HORIZONTE NORTE — HUECHURABA'),
-                el('p', { style: { fontSize: '9.5px', color: '#6b7280', margin: '2px 0 0 0' } }, 'Ficha Técnica y Simulación de Financiamiento')
+                el('p', { style: { fontSize: '9.5px', color: '#6b7280', margin: '2px 0 0 0' } }, 'Ficha Técnica y Simulación de Financiamiento • Entrega: Primer semestre de 2028')
               ),
               el('div', { style: { textAlign: 'right' } },
                 el('span', { style: { fontSize: '15px', fontWeight: 'bold', color: '#4f46e5' } }, unidadSeleccionada.id),
@@ -1468,9 +1493,10 @@
                 el('p', { style: { fontSize: '9.5px', margin: '2px 0' } }, el('strong', null, 'Email: '), formLead.email || 'No registrado')
               ),
               el('div', { style: { backgroundColor: '#f9fafb', padding: '8px 10px', borderRadius: '4px', border: '1px solid #e5e7eb' } },
-                el('h3', { style: { fontSize: '9.5px', fontWeight: 'bold', margin: '0 0 4px 0', color: '#4f46e5', textTransform: 'uppercase' } }, 'Condiciones Comerciales'),
+                el('h3', { style: { fontSize: '9.5px', fontWeight: 'bold', margin: '0 0 4px 0', color: '#4f46e5', textTransform: 'uppercase' } }, 'Resumen de Oferta'),
                 el('p', { style: { fontSize: '9.5px', margin: '2px 0' } }, el('strong', null, 'Tipología: '), unidadSeleccionada.nombreTipologia || unidadSeleccionada.tipo),
                 el('p', { style: { fontSize: '9.5px', margin: '2px 0' } }, el('strong', null, 'Superficie Útil: '), `${unidadSeleccionada.superficieUtil} m² | Exterior: ${unidadSeleccionada.metrajeExterior} m²`),
+                el('p', { style: { fontSize: '9.5px', margin: '2px 0' } }, el('strong', null, 'Fecha de Entrega: '), 'Primer semestre de 2028'),
                 el('div', { style: { borderTop: '1px solid #e5e7eb', marginTop: '3px', paddingTop: '3px', fontSize: '9px' } },
                   el('p', { style: { margin: '1px 0' } }, `• Depto: ${unidadSeleccionada.precioUF.toLocaleString('es-CL')} UF`),
                   el('p', { style: { margin: '1px 0' } }, `• Est. 1 (${unidadSeleccionada.estacionamientoAsignadoId} • ${calculosFinancieros.est1Info ? calculosFinancieros.est1Info.cubierta : ''}): ${calculosFinancieros.est} UF`),
@@ -1515,7 +1541,7 @@
             ),
 
             el('div', { style: { marginTop: '8px', borderTop: '1px solid #e5e7eb', paddingTop: '4px', fontSize: '7px', color: '#9ca3af', textAlign: 'justify' } },
-              'Simulación referencial según valor UF del día ($' + valorUF.toLocaleString('es-CL') + '). Dividendos calculados bajo sistema francés de amortización con tasa referencial de mercado; no incluye seguros obligatorios. La aprobación final y exigencias de renta dependen de la evaluación de la institución financiera.'
+              'Simulación referencial según valor UF del día ($' + valorUF.toLocaleString('es-CL') + '). Fecha estimada de entrega: Primer semestre de 2028. Dividendos calculados bajo sistema francés de amortización con tasa referencial de mercado; no incluye seguros obligatorios. La aprobación final y exigencias de renta dependen de la evaluación de la institución financiera.'
             )
           )
         )
