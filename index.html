@@ -59,7 +59,7 @@
       34: { supUtil: 70.87, supNoUtil: 21.50, precioUF: 5412 }
     };
 
-    // DATOS EXACTOS HOJA 2: BODEGAS CON ESCALA PROGRESIVA (1.27 m² = 90 UF -> 4.54 m² = 150 UF)
+    // DATOS EXACTOS HOJA 2: BODEGAS
     const DATOS_BODEGAS_EXCEL = {
       1:  { sup: 2.25, precioUF: 108 },
       2:  { sup: 2.42, precioUF: 111 },
@@ -198,6 +198,17 @@
       33: { nombre: 'ROOFTOP CENTRAL SUR', img: 'tipologias/rooftop-central-sur.png' },
       34: { nombre: 'ROOFTOP ESQUINA SUR', img: 'tipologias/rooftop-esquina-sur.png' }
     };
+
+    function normalizarEstadoLocal(est) {
+      const e = String(est || '').toLowerCase().trim();
+      if (!e || e.includes('disponible')) return 'disponible';
+      if (e.includes('contacto')) return 'contacto';
+      if (e.includes('cotiz')) return 'cotizada';
+      if (e.includes('reserv')) return 'reservada';
+      if (e.includes('vend')) return 'vendida';
+      if (e.includes('bloq')) return 'bloqueada';
+      return 'disponible';
+    }
 
     function leerCacheUFInicial() {
       try {
@@ -448,7 +459,7 @@
         return false;
       }, []);
 
-      // Sincroniza inventario y UF desde Google Sheets (celda M1)
+      // Sincroniza inventario y UF desde Google Sheets
       const sincronizarConSheets = React.useCallback(async () => {
         if (!APPS_SCRIPT_URL) return false;
         try {
@@ -467,8 +478,11 @@
               if (itemNube) {
                 return {
                   ...u,
-                  estado: itemNube.estado || u.estado,
+                  estado: normalizarEstadoLocal(itemNube.estado || u.estado),
                   precioUF: itemNube.precioUF ? Number(itemNube.precioUF) : u.precioUF,
+                  estacionamientoAsignadoId: itemNube.est1Id || u.estacionamientoAsignadoId,
+                  segundoEstacionamientoId: itemNube.est2Id !== undefined ? (itemNube.est2Id || null) : u.segundoEstacionamientoId,
+                  bodegaAsignadaId: itemNube.bodId !== undefined ? (itemNube.bodId || null) : u.bodegaAsignadaId,
                   lead: itemNube.lead && itemNube.lead.nombre ? itemNube.lead : u.lead
                 };
               }
@@ -481,7 +495,6 @@
         }
       }, [aplicarUFValidada]);
 
-      // Consulta UF del día (Sheets M1 -> findic.cl -> mindicador.cl)
       const obtenerUFDelDia = React.useCallback(async (forzarConsulta = false) => {
         setCargandoUF(true);
         const obtuvoDesdeSheets = await sincronizarConSheets();
@@ -741,7 +754,11 @@
           ...unidadSeleccionada, 
           estado: nuevoEstado, 
           lead: formLead,
-          totalUF: calculosFinancieros.total
+          totalUF: calculosFinancieros.total,
+          totalCLP: calculosFinancieros.totalCLP,
+          est1Id: unidadSeleccionada.estacionamientoAsignadoId,
+          est2Id: unidadSeleccionada.segundoEstacionamientoId,
+          bodId: unidadSeleccionada.bodegaAsignadaId
         };
         sincronizarInventarioYComplementarios(unidadMod, nuevoEstado);
         enviarASheetsYCorreo(unidadMod);
@@ -864,28 +881,30 @@
       });
 
       const getColorPorEstado = (estado, tipo, cumpleFiltros) => {
+        const estNorm = normalizarEstadoLocal(estado);
         if (!cumpleFiltros) {
-          return 'fill-slate-900/30 stroke-slate-800 opacity-20';
+          return 'fill-slate-900/40 stroke-slate-700 opacity-30';
         }
 
         if (tipo === 'Bodega') {
-          switch (estado) {
-            case 'disponible': return 'fill-cyan-500/50 stroke-cyan-400 hover:fill-cyan-400/70';
+          switch (estNorm) {
             case 'contacto': return 'fill-sky-500/50 stroke-sky-400 hover:fill-sky-400/70';
             case 'cotizada': return 'fill-violet-500/65 stroke-violet-300 hover:fill-violet-400/80';
             case 'reservada': return 'fill-amber-500/65 stroke-amber-300 hover:fill-amber-400/80';
             case 'vendida': return 'fill-rose-500/65 stroke-rose-400 hover:fill-rose-400/80';
             case 'bloqueada': return 'fill-slate-700/60 stroke-slate-500 hover:fill-slate-600/70';
+            case 'disponible':
+            default: return 'fill-cyan-500/50 stroke-cyan-400 hover:fill-cyan-400/70';
           }
         }
-        switch (estado) {
-          case 'disponible': return 'fill-emerald-500/40 stroke-emerald-500 hover:fill-emerald-400/60';
+        switch (estNorm) {
           case 'contacto': return 'fill-sky-500/45 stroke-sky-400 hover:fill-sky-400/65';
           case 'cotizada': return 'fill-violet-500/60 stroke-violet-300 hover:fill-violet-400/75';
           case 'reservada': return 'fill-amber-500/60 stroke-amber-300 hover:fill-amber-400/75';
           case 'vendida': return 'fill-rose-500/60 stroke-rose-400 hover:fill-rose-400/75';
           case 'bloqueada': return 'fill-slate-700/60 stroke-slate-500 hover:fill-slate-600/70';
-          default: return '';
+          case 'disponible':
+          default: return 'fill-emerald-500/40 stroke-emerald-500 hover:fill-emerald-400/60';
         }
       };
 
@@ -931,7 +950,7 @@
                 el('button', {
                   type: 'button',
                   onClick: () => obtenerUFDelDia(true),
-                  title: 'Actualizar UF del día',
+                  title: 'Actualizar UF e Inventario',
                   className: 'text-slate-400 hover:text-white ml-1 text-xs'
                 }, cargandoUF ? '...' : '↻')
               ),
@@ -994,7 +1013,7 @@
                 el('input', {
                   type: 'range',
                   min: 4200,
-                  max: 6000,
+                  max: 6500,
                   step: 50,
                   value: precioMaximo,
                   onChange: (ev) => setPrecioMaximo(Number(ev.target.value)),
@@ -1031,7 +1050,7 @@
                     ? `${hoverUnidad.id} (${hoverUnidad.superficieUtil} m²): ${hoverUnidad.precioUF} UF [${hoverUnidad.estado.toUpperCase()}]`
                     : hoverUnidad.tipo === 'Estacionamiento'
                     ? `${hoverUnidad.id} (${hoverUnidad.sector} - ${hoverUnidad.cubierta}${hoverUnidad.deptoAsoc ? ' • Asig. U-' + String(hoverUnidad.deptoAsoc).padStart(2, '0') : ' • Libre 2ª Unid.'}): ${hoverUnidad.precioUF} UF`
-                    : `${hoverUnidad.id} (${hoverUnidad.nombreTipologia}): ${hoverUnidad.precioUF.toLocaleString('es-CL')} UF`
+                    : `${hoverUnidad.id} (${hoverUnidad.nombreTipologia}): ${hoverUnidad.precioUF.toLocaleString('es-CL')} UF [${hoverUnidad.estado.toUpperCase()}]`
                 )
               ),
 
@@ -1061,9 +1080,9 @@
 
                   return el('g', {
                     key: item.id,
-                    className: cumple ? 'cursor-pointer' : 'cursor-not-allowed',
-                    onClick: () => cumple && seleccionarUnidad(item),
-                    onMouseEnter: () => cumple && setHoverUnidad(item),
+                    className: 'cursor-pointer',
+                    onClick: () => seleccionarUnidad(item),
+                    onMouseEnter: () => setHoverUnidad(item),
                     onMouseLeave: () => setHoverUnidad(null)
                   },
                     el('polygon', {
@@ -1073,7 +1092,7 @@
                     el('text', {
                       x: item.tipo === 'Bodega' ? xText + 5 : item.tipo === 'Estacionamiento' ? xText + 6 : xText + 10,
                       y: item.tipo === 'Bodega' ? yText + 10 : item.tipo === 'Estacionamiento' ? yText + 48 : yText + 70,
-                      fill: cumple ? '#ffffff' : '#475569',
+                      fill: cumple ? '#ffffff' : '#64748b',
                       fontSize: item.tipo === 'Bodega' ? '8.5' : item.tipo === 'Estacionamiento' ? '10' : '11',
                       fontWeight: 'bold',
                       className: 'pointer-events-none tracking-tight'
@@ -1375,9 +1394,10 @@
                 ].map(st => 
                   el('button', {
                     key: st.id,
+                    type: 'button',
                     onClick: () => cambiarEstadoUnidad(st.id),
                     className: `py-1.5 px-1 rounded font-semibold transition-all text-center ${
-                      unidadSeleccionada.estado === st.id 
+                      normalizarEstadoLocal(unidadSeleccionada.estado) === st.id 
                         ? `${st.color} shadow-lg ring-2 ring-white scale-[1.02]` 
                         : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
                     }`
