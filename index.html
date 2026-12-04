@@ -221,7 +221,7 @@
           };
         }
       } catch (e) {}
-      return { valor: 39500, esDeHoy: false };
+      return { valor: 41467.45, esDeHoy: false };
     }
 
     function generarInventarioInicial() {
@@ -796,7 +796,7 @@
 
       const guardarLeadYDescargarPDF = (ev) => {
         ev.preventDefault();
-        if (!unidadSeleccionadaId || !unidadSeleccionada) return;
+        if (!unidadSeleccionadaId || !unidadSeleccionada || generandoPDF) return;
 
         const estInfo = unidadSeleccionada.segundoEstacionamientoId 
           ? `${unidadSeleccionada.estacionamientoAsignadoId} y ${unidadSeleccionada.segundoEstacionamientoId}`
@@ -830,6 +830,8 @@
 
         if (unidadSeleccionada.tipo.includes('Duplex')) {
           setGenerandoPDF(true);
+          let yaEnviado = false;
+
           setTimeout(() => {
             const elemento = document.getElementById('plantilla-ficha-pdf');
             if (elemento && window.html2pdf) {
@@ -842,16 +844,19 @@
               };
 
               window.html2pdf().set(opt).from(elemento).outputPdf('datauristring').then((pdfDataUri) => {
-                const base64Data = pdfDataUri.split(',')[1];
-                unidadMod.pdfBase64 = base64Data;
-                enviarASheetsYCorreo(unidadMod);
-
-                window.html2pdf().set(opt).from(elemento).save().then(() => {
-                  setGenerandoPDF(false);
-                });
+                if (!yaEnviado) {
+                  yaEnviado = true;
+                  unidadMod.pdfBase64 = pdfDataUri.split(',')[1];
+                  enviarASheetsYCorreo(unidadMod);
+                }
+                return window.html2pdf().set(opt).from(elemento).save();
               }).catch(() => {
+                if (!yaEnviado) {
+                  yaEnviado = true;
+                  enviarASheetsYCorreo(unidadMod);
+                }
+              }).finally(() => {
                 setGenerandoPDF(false);
-                enviarASheetsYCorreo(unidadMod);
               });
             } else {
               setGenerandoPDF(false);
