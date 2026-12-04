@@ -203,6 +203,20 @@
       34: { nombre: 'ROOFTOP ESQUINA SUR', img: 'tipologias/rooftop-esquina-sur.png' }
     };
 
+    function leerCacheUFInicial() {
+      try {
+        const hoy = new Date().toLocaleDateString('es-CL');
+        const guardado = JSON.parse(localStorage.getItem('uf_hn_cache') || 'null');
+        if (guardado && guardado.valor > 35000) {
+          return {
+            valor: guardado.valor,
+            esDeHoy: guardado.fecha === hoy
+          };
+        }
+      } catch (e) {}
+      return { valor: 39500, esDeHoy: false };
+    }
+
     function generarInventarioInicial() {
       const unidades = [];
 
@@ -381,6 +395,7 @@
     }
 
     function MasterPlanApp() {
+      const ufInicial = React.useMemo(() => leerCacheUFInicial(), []);
       const [inventario, setInventario] = React.useState(generarInventarioInicial);
       const [plantaActiva, setPlantaActiva] = React.useState('P1');
       const [unidadSeleccionadaId, setUnidadSeleccionadaId] = React.useState(null);
@@ -389,9 +404,9 @@
       const [guardandoEnSheets, setGuardandoEnSheets] = React.useState(false);
       const [dataUrlImagen, setDataUrlImagen] = React.useState(null);
 
-      // Valor UF Automatizado
-      const [valorUF, setValorUF] = React.useState(39500);
-      const [ufSincronizada, setUfSincronizada] = React.useState(false);
+      // Valor UF Automatizado con carga instantánea desde caché diario
+      const [valorUF, setValorUF] = React.useState(ufInicial.valor);
+      const [ufSincronizada, setUfSincronizada] = React.useState(ufInicial.esDeHoy);
       const [cargandoUF, setCargandoUF] = React.useState(false);
 
       // Filtros rápidos
@@ -420,27 +435,50 @@
         observaciones: ''
       });
 
-      // Consulta automática de UF del día en Chile
-      const obtenerUFDelDia = React.useCallback(() => {
+      // Consulta automática de UF del día en Chile con caché local y timeout
+      const obtenerUFDelDia = React.useCallback((forzarConsulta = false) => {
+        const hoy = new Date().toLocaleDateString('es-CL');
+
+        if (!forzarConsulta) {
+          try {
+            const cache = JSON.parse(localStorage.getItem('uf_hn_cache') || 'null');
+            if (cache && cache.fecha === hoy && cache.valor > 35000) {
+              setValorUF(cache.valor);
+              setUfSincronizada(true);
+              return;
+            }
+          } catch (e) {}
+        }
+
         setCargandoUF(true);
-        fetch('https://mindicador.cl/api/uf')
+        const controlador = new AbortController();
+        const timeoutId = setTimeout(() => controlador.abort(), 3500);
+
+        fetch('https://mindicador.cl/api/uf', {
+          cache: 'no-store',
+          signal: controlador.signal
+        })
           .then(res => res.json())
           .then(data => {
+            clearTimeout(timeoutId);
             if (data && Array.isArray(data.serie) && data.serie.length > 0) {
               const valorActual = Math.round(data.serie[0].valor * 100) / 100;
               setValorUF(valorActual);
               setUfSincronizada(true);
+              try {
+                localStorage.setItem('uf_hn_cache', JSON.stringify({ fecha: hoy, valor: valorActual }));
+              } catch (e) {}
             }
             setCargandoUF(false);
           })
           .catch(() => {
+            clearTimeout(timeoutId);
             setCargandoUF(false);
-            setUfSincronizada(false);
           });
       }, []);
 
       React.useEffect(() => {
-        obtenerUFDelDia();
+        obtenerUFDelDia(false);
       }, [obtenerUFDelDia]);
 
       const ocupacionComplementarios = React.useMemo(() => {
@@ -849,7 +887,7 @@
             el('div', { className: 'flex items-center gap-3' },
               el('div', { className: 'flex items-center gap-1.5 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800 text-xs' },
                 el('span', { 
-                  title: ufSincronizada ? 'Valor UF Oficial del Día' : 'Valor UF Manual',
+                  title: ufSincronizada ? 'Valor UF Oficial del Día' : 'Valor UF Manual / Caché previo',
                   className: `w-2 h-2 rounded-full ${ufSincronizada ? 'bg-emerald-400' : 'bg-amber-400'}`
                 }),
                 el('span', { className: 'text-slate-400 font-medium' }, 'UF Hoy: $'),
@@ -858,15 +896,22 @@
                   step: '0.01',
                   value: valorUF,
                   onChange: (ev) => {
-                    setValorUF(Number(ev.target.value) || 0);
+                    const nuevoVal = Number(ev.target.value) || 0;
+                    setValorUF(nuevoVal);
                     setUfSincronizada(false);
+                    try {
+                      localStorage.setItem('uf_hn_cache', JSON.stringify({
+                        fecha: new Date().toLocaleDateString('es-CL'),
+                        valor: nuevoVal
+                      }));
+                    } catch (e) {}
                   },
                   className: 'w-20 bg-transparent text-emerald-400 font-bold focus:outline-none font-mono'
                 }),
                 el('button', {
                   type: 'button',
-                  onClick: obtenerUFDelDia,
-                  title: 'Actualizar UF del día',
+                  onClick: () => obtenerUFDelDia(true),
+                  title: 'Forzar actualización UF del día',
                   className: 'text-slate-400 hover:text-white ml-1 text-xs'
                 }, cargandoUF ? '...' : '↻')
               ),
